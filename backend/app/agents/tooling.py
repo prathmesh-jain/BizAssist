@@ -359,7 +359,8 @@ def get_registry_control_tools(state: AgentState) -> list:
 
 
 # Tools chat may use directly for single-step requests. Calendar changes pause for approval
-# inside the tool. Spreadsheet writes stay with the planner: they need headers and ranges first.
+# inside the tool. Spreadsheet writes (which also pause for approval) stay with the planner:
+# they need headers and ranges first.
 CHAT_FAST_TOOL_IDS = (
     "calendar_list_events", "calendar_find_free_slots", "calendar_create_event", "calendar_update_event",
     "calendar_delete_event", "sheets_list_tabs", "sheets_read_range", "sheets_get_headers", "sheets_get_metadata",

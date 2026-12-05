@@ -121,7 +121,11 @@ function InterruptDetails({ data }: { data: unknown }) {
                 {entries.map(([k, v]) => (
                     <React.Fragment key={k}>
                         <dt className="text-muted-foreground capitalize">{k.replace(/_/g, ' ')}</dt>
-                        <dd className="min-w-0 break-words text-foreground">{Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v)}</dd>
+                        <dd className="min-w-0 break-words text-foreground">
+                            {Array.isArray(v)
+                                ? v.map((item, i) => <span key={i} className="block">{String(item)}</span>)
+                                : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v)}
+                        </dd>
                     </React.Fragment>
                 ))}
             </dl>

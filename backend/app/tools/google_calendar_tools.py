@@ -10,23 +10,16 @@ from datetime import datetime, time, timedelta
 from typing import Any, Optional
 
 from langchain_core.tools import tool
-from langgraph.types import interrupt
 
 from app.db.base import session_scope
 from app.services.google_calendar_service import (
     CalendarError, EventDraft, GoogleCalendar, find_free_slots, parse_when, zone,
 )
+from app.tools.approval import request_approval as _request_approval
 
 
 def request_approval(question: str, details: dict) -> bool:
-    """Pause the run until the user accepts or declines. Decline resumes with False."""
-    answer = interrupt({
-        "question": question,
-        "interrupt_type": "accept_decline",
-        "action_required": "approve_calendar_change",
-        "data": details,
-    })
-    return answer is not False and answer not in ("reject", "decline")
+    return _request_approval(question, details, action="approve_calendar_change")
 
 
 def _fmt(moment: datetime, tz) -> str:

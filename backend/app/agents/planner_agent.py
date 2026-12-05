@@ -47,6 +47,8 @@ Rules:
 6. Do not ask about optional meeting details: derive a title from the request (e.g. "Meeting with Rahul"),
    default to 30 minutes, and plan the steps. The user reviews the details in an approval step before anything
    is created. Ask only when the meeting time is missing or an attendee is named without an email address.
+7. Spreadsheet changes are also shown to the user for approval before they run, so do not plan a separate
+   confirmation step for them.
 """
 
 
