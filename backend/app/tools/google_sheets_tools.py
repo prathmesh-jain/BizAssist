@@ -1,5 +1,11 @@
+"""LangChain tools for the organization's Google Sheets.
+
+Read tools run directly. Every tool that changes a spreadsheet pauses for explicit approval
+(an accept/decline interrupt) showing what will change, and acts only after the user accepts.
+"""
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 from langchain_core.tools import tool
@@ -23,6 +29,7 @@ from app.services.google_sheets_service import (
     resize_sheet_grid,
     update_values,
 )
+from app.tools.approval import request_approval as _request_approval
 
 
 def _build_header_map(headers: list[str]) -> dict[str, dict[str, Any]]:
@@ -72,18 +79,166 @@ _WRITE_OPERATIONS = {
 }
 
 
+class SheetChangeDeclined(GoogleOAuthError):
+    """The user declined the change in the approval step."""
+
+
+_DECLINED = {
+    "ok": False,
+    "cancelled": True,
+    "message": "The user declined, so nothing was changed. Tell them it was cancelled; do not ask again or retry.",
+}
+
+
+def _error(exc: GoogleOAuthError) -> dict:
+    if isinstance(exc, SheetChangeDeclined):
+        return dict(_DECLINED)
+    return {"ok": False, "error": str(exc)}
+
+
+def request_approval(question: str, details: dict) -> bool:
+    return _request_approval(question, details, action="approve_sheet_change")
+
+
+_PREVIEW_ROWS = 5
+_PREVIEW_CELL_CHARS = 40
+
+
+def _preview_rows(values: list[list[Any]] | None) -> list[str]:
+    rows = [r if isinstance(r, list) else [r] for r in (values or [])]
+    preview = []
+    for row in rows[:_PREVIEW_ROWS]:
+        cells = [str(c if c is not None else "")[:_PREVIEW_CELL_CHARS] for c in row]
+        preview.append(" | ".join(cells))
+    if len(rows) > _PREVIEW_ROWS:
+        preview.append(f"… and {len(rows) - _PREVIEW_ROWS} more row(s)")
+    return preview
+
+
+def _column_letter(index: int) -> str:
+    """0-based column index to A1 letters (0 -> A, 26 -> AA)."""
+    letters = ""
+    index += 1
+    while index > 0:
+        index, rem = divmod(index - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
+def _span(dimension: str, start: int, end: int) -> str:
+    """Human-readable rows/columns for a 0-based, end-exclusive range."""
+    count = max(int(end) - int(start), 0)
+    if str(dimension).upper() == "COLUMNS":
+        first, last = _column_letter(int(start)), _column_letter(int(end) - 1)
+        return f"column {first}" if count == 1 else f"columns {first}–{last}"
+    return f"row {int(start) + 1}" if count == 1 else f"rows {int(start) + 1}–{int(end)}"
+
+
+def _check_dimension(kwargs: dict) -> None:
+    if str(kwargs.get("dimension", "")).upper() not in ("ROWS", "COLUMNS"):
+        raise GoogleOAuthError("dimension must be 'ROWS' or 'COLUMNS'")
+    if int(kwargs["end_index"]) <= int(kwargs["start_index"]):
+        raise GoogleOAuthError("end_index must be greater than start_index")
+
+
+# batchUpdate request types that replace existing cell data (all `delete*` requests count too).
+_OVERWRITING_REQUESTS = frozenset({"updateCells", "repeatCell", "cutPaste", "copyPaste", "pasteData", "findReplace", "sortRange"})
+
+
+def _describe_change(fn, kwargs: dict) -> tuple[str, dict]:
+    """Question and details shown to the user before a write. Destructive changes say so."""
+    tab = kwargs.get("sheet_title")
+    if fn is append_values:
+        rows = len(kwargs.get("values") or [])
+        return (
+            f"Add {rows} row(s) to {kwargs['range_a1']}?",
+            {"range": kwargs["range_a1"], "rows": _preview_rows(kwargs.get("values"))},
+        )
+    if fn is update_values:
+        return (
+            f"Overwrite the cells in {kwargs['range_a1']}? Their current values will be replaced.",
+            {"range": kwargs["range_a1"], "new_values": _preview_rows(kwargs.get("values"))},
+        )
+    if fn is clear_values:
+        return (
+            f"Clear everything in {kwargs['range_a1']}? The cell contents will be deleted.",
+            {"range": kwargs["range_a1"]},
+        )
+    if fn is batch_update:
+        requests = kwargs.get("requests") or []
+        kinds = [next(iter(r), "unknown") if isinstance(r, dict) and r else "unknown" for r in requests]
+        destructive = any(k.startswith("delete") or k in _OVERWRITING_REQUESTS for k in kinds)
+        question = f"Apply {len(requests)} change(s) to the spreadsheet?"
+        if destructive:
+            question += " Some of them delete or overwrite existing data."
+        return question, {"changes": [re.sub(r"(?<!^)(?=[A-Z])", " ", k).lower() for k in kinds]}
+    if fn is create_sheet_tab:
+        return f"Create a new tab “{kwargs['title']}”?", {"new_tab": kwargs["title"]}
+    if fn is rename_sheet_tab:
+        return (
+            f"Rename the tab “{tab}” to “{kwargs['new_title']}”?",
+            {"tab": tab, "new_name": kwargs["new_title"]},
+        )
+    if fn is delete_sheet_tab:
+        return (
+            f"Delete the tab “{tab}”? The whole tab and all its data will be permanently removed.",
+            {"tab": tab},
+        )
+    if fn is resize_sheet_grid:
+        rows, cols = kwargs.get("row_count"), kwargs.get("column_count")
+        if rows is None and cols is None:
+            raise GoogleOAuthError("resize_sheet_grid requires row_count and/or column_count")
+        details = {"tab": tab, "total_rows": rows, "total_columns": cols}
+        return (
+            f"Resize the tab “{tab}”? Any data beyond the new size will be deleted.",
+            {k: v for k, v in details.items() if v is not None},
+        )
+    if fn is insert_dimension:
+        _check_dimension(kwargs)
+        span = _span(kwargs["dimension"], kwargs["start_index"], kwargs["end_index"])
+        return f"Insert new {span} in “{tab}”?", {"tab": tab, "insert": span}
+    if fn is delete_dimension:
+        _check_dimension(kwargs)
+        span = _span(kwargs["dimension"], kwargs["start_index"], kwargs["end_index"])
+        return (
+            f"Delete {span} from “{tab}”? Their data will be permanently removed.",
+            {"tab": tab, "delete": span},
+        )
+    return "Change the spreadsheet?", {}
+
+
 def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, chat_id: str | None = None):
     """Factory returning organization-scoped LangChain tools for Google Sheets."""
 
     async def _call(fn, **kwargs):
-        if fn in _WRITE_OPERATIONS and not can(role, "integration.use_write"):
-            # Surfaces to the model as a normal tool error ({"ok": False, ...}).
-            raise GoogleOAuthError(
-                f"Your role ({role or 'none'}) can read spreadsheets but not modify them."
-            )
+        if fn in _WRITE_OPERATIONS:
+            if not can(role, "integration.use_write"):
+                # Surfaces to the model as a normal tool error ({"ok": False, ...}).
+                raise GoogleOAuthError(
+                    f"Your role ({role or 'none'}) can read spreadsheets but not modify them."
+                )
+            await _approve(fn, kwargs)
         # Each Sheets call gets its own short-lived session (token refreshes are persisted on exit).
         async with session_scope() as session:
             return await fn(user_id=user_id, organization_id=organization_id, session=session, **kwargs)
+
+    async def _approve(fn, kwargs: dict) -> None:
+        """Ask the user before a change; raise SheetChangeDeclined if they say no.
+
+        The spreadsheet lookup doubles as a connection check, so the user is never asked to
+        approve a change that would fail anyway (not connected, unknown spreadsheet).
+        """
+        question, details = _describe_change(fn, kwargs)
+        async with session_scope() as session:
+            meta = await get_spreadsheet_metadata(
+                user_id=user_id, organization_id=organization_id, session=session,
+                spreadsheet_id=kwargs["spreadsheet_id"],
+            )
+        title = ((meta or {}).get("properties") or {}).get("title")
+        if title:
+            details = {"spreadsheet": title, **details}
+        if not request_approval(question, details):
+            raise SheetChangeDeclined()
 
     async def _get_headers_for_tab(*, sid: str, tab: str) -> dict:
         result = await _call(read_values, spreadsheet_id=sid, range_a1=f"{tab}!A1:Z1")
@@ -126,7 +281,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             titles = [t for t in titles if isinstance(t, str) and t.strip()]
             return {"ok": True, "spreadsheet_id": sid, "tabs": titles}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_read_range")
     async def sheets_read_range(range_a1: str, spreadsheet_id: str | None = None) -> dict:
@@ -155,7 +310,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             result = await _call(read_values, spreadsheet_id=sid, range_a1=range_a1)
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_get_headers")
     async def sheets_get_headers(sheet_name: str | None = None, spreadsheet_id: str | None = None) -> dict:
@@ -185,7 +340,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             parsed = await _get_headers_for_tab(sid=sid, tab=tab)
             return {"ok": True, "sheet_name": tab, "headers": parsed["headers"], "header_map": parsed["header_map"]}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_get_metadata")
     async def sheets_get_metadata(spreadsheet_id: str | None = None) -> dict:
@@ -218,7 +373,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
                 "sheets": [s for s in sheets if s],
             }
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_append_values")
     async def sheets_append_values(
@@ -264,7 +419,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             )
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_update_values")
     async def sheets_update_values(
@@ -306,7 +461,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             )
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_clear_values")
     async def sheets_clear_values(range_a1: str, spreadsheet_id: str | None = None) -> dict:
@@ -337,7 +492,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             )
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_batch_update")
     async def sheets_batch_update(
@@ -383,7 +538,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             )
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_create_tab")
     async def sheets_create_tab(title: str, spreadsheet_id: str | None = None) -> dict:
@@ -406,7 +561,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             result = await _call(create_sheet_tab, spreadsheet_id=sid, title=title)
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_rename_tab")
     async def sheets_rename_tab(sheet_name: str, new_title: str, spreadsheet_id: str | None = None) -> dict:
@@ -430,7 +585,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             result = await _call(rename_sheet_tab, spreadsheet_id=sid, sheet_title=sheet_name, new_title=new_title)
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_delete_tab")
     async def sheets_delete_tab(sheet_name: str, spreadsheet_id: str | None = None) -> dict:
@@ -455,7 +610,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             result = await _call(delete_sheet_tab, spreadsheet_id=sid, sheet_title=sheet_name)
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_resize_grid")
     async def sheets_resize_grid(
@@ -496,7 +651,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             )
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_insert_dimension")
     async def sheets_insert_dimension(
@@ -543,7 +698,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             )
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     @tool("sheets_delete_dimension")
     async def sheets_delete_dimension(
@@ -587,7 +742,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             )
             return {"ok": True, "data": result}
         except GoogleOAuthError as e:
-            return {"ok": False, "error": str(e)}
+            return _error(e)
 
     return [
         sheets_list_tabs,

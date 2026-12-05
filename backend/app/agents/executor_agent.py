@@ -25,6 +25,9 @@ Rules:
 7. For calendar work, resolve relative dates from the [Now] line, or call calendar_now if there is none. Calendar create, update and
    delete tools ask the user to approve by themselves, so do not ask for confirmation separately. Report Meet links and
    event details only from tool results.
+8. Spreadsheet tools that change data (append, update, clear, tabs, rows and columns, batch updates) ask the
+   user to approve by themselves, so do not ask for confirmation separately. If a tool result says the user
+   declined, stop that change, do not retry it, and report that it was cancelled.
 """
 
 

@@ -29,7 +29,7 @@ GROUP_LABELS: dict[str, str] = {
     "calendar_read": "Read calendar and find free time",
     "calendar_write": "Create, move and cancel meetings (asks to approve first)",
     "sheets_read": "Read Google Sheets",
-    "sheets_write": "Change Google Sheets",
+    "sheets_write": "Change Google Sheets (asks to approve first)",
 }
 DEFAULT_TEAM_GROUPS = ("documents", "memory", "calendar_read", "calendar_write", "sheets_read")
 
