@@ -58,6 +58,15 @@ interface ChatStreamEvent {
     changes?: MemoryChange[];
 }
 
+const isPendingInterrupt = (m: Message) => !!m.interrupt && m.interrupt.is_pending !== false;
+
+/** Turn the open question into a read-only record of the answer, as the server stores it. */
+function markInterruptsAnswered(messages: Message[], resolution: 'accept' | 'reject', answer?: string): Message[] {
+    return messages.map(m => isPendingInterrupt(m)
+        ? { ...m, interrupt: { ...m.interrupt!, is_pending: false, resolution, answer } }
+        : m);
+}
+
 /** 
  * Shared SSE stream handler 
  */
@@ -442,11 +451,12 @@ const useChatStore = create<ChatState>((set, get) => ({
     clearStreaming: () => set({ streamingMessage: '', activeTools: [], agentStatus: null }),
 
     resolveInterrupt: async (chatId: string, action: 'accept' | 'reject', data?: any) => {
+        const answer = action === 'accept' && typeof data === 'string' && data.trim() ? data.trim() : undefined;
         set((state: ChatState) => ({ 
             isLoading: true, 
             activeTools: [],
             agentStatus: null,
-            messages: state.messages.filter(m => !m.interrupt)
+            messages: markInterruptsAnswered(state.messages, action, answer),
         }));
         try {
             const requestHeaders = await getRequestHeaders();
@@ -481,7 +491,7 @@ const useChatStore = create<ChatState>((set, get) => ({
             isLoading: true,
             activeTools: [],
             agentStatus: null,
-            messages: state.messages.filter(m => !m.interrupt),
+            messages: state.messages.filter(m => !isPendingInterrupt(m)),
             streamingMessage: '',
         }));
         try {

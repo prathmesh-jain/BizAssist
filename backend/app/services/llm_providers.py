@@ -133,8 +133,24 @@ class _AdaptiveTemperature:
             yield chunk
 
 
+# Fields the OpenAI SDK adds to response items for its own use, which the API rejects when the
+# items are sent back as input (langchain-openai keeps them in message content and replays them).
+_CLIENT_ONLY_ITEM_FIELDS = ("parsed_arguments",)
+
+
+def _strip_client_only_fields(payload: dict) -> dict:
+    items = payload.get("input")
+    if isinstance(items, list):
+        payload["input"] = [
+            {k: v for k, v in item.items() if k not in _CLIENT_ONLY_ITEM_FIELDS} if isinstance(item, dict) else item
+            for item in items
+        ]
+    return payload
+
+
 class _OpenAICompatibleChat(_AdaptiveTemperature, ChatOpenAI):
-    pass
+    def _get_request_payload(self, *args: Any, **kwargs: Any) -> dict:
+        return _strip_client_only_fields(super()._get_request_payload(*args, **kwargs))
 
 
 def build_chat_model(

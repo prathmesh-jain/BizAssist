@@ -78,6 +78,10 @@ export interface Interrupt {
     interrupt_type?: InterruptType;
     action_required?: string;
     data?: any;
+    /** false once answered; answered interrupts stay in the chat as a read-only record. */
+    is_pending?: boolean;
+    resolution?: 'accept' | 'reject' | string;
+    answer?: string;
 }
 
 export interface Message {

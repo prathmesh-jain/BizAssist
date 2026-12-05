@@ -190,7 +190,8 @@ def _should_expose_message(m) -> bool:
 
     interrupt = m.interrupt or {}
     if interrupt and not interrupt.get("is_pending"):
-        return False
+        # Answered ones stay in history as a record of the question and answer; superseded ones don't.
+        return interrupt.get("resolution") in ("accept", "reject")
 
     content = str(m.content or "").strip()
     attachments = m.attachments or []
@@ -254,8 +255,7 @@ async def get_messages(
     # Reverse to return oldest first for the UI
     messages = list(reversed(messages))
 
-    # Filter: Only send 'pending' interrupts to the frontend
-    # If a message has an 'interrupt' field that is no longer pending, we skip it
+    # Pending interrupts are sent for the user to answer; answered ones as a read-only record.
     return {
         "messages": [
             MessagePublic(
@@ -435,24 +435,13 @@ async def resolve_chat_interrupt(chat_id: str, body: ResolveInterruptRequest, us
 
     await _ensure_chat_enabled(user.user.id, session)
 
-    # Mark any pending interrupt as resolved instead of deleting (Audit Log)
-    await MessageRepository.mark_interrupts_resolved(session, chat_id, action)
-    logger.info(f"Marked interrupts as resolved (action: {action}) for chat {chat_id}")
+    # The answer goes back to the run and onto the interrupt record (shown with its question),
+    # not into the conversation as a separate user message.
+    answer = data.strip() if action != "reject" and isinstance(data, str) and data.strip() else None
+    await MessageRepository.mark_interrupts_resolved(session, chat_id, action, answer=answer)
+    logger.info("Marked interrupts as resolved (action: %s) for chat %s", action, chat_id)
 
-    if action == "reject":
-        now = datetime.now(timezone.utc)
-        await MessageRepository.create(
-            session,
-            chat_id=chat_id,
-            user_id=user.user.id,
-            role="user",
-            content=f"[User rejected the action]: {data}",
-        )
-        resume_value = False
-    else:
-        if isinstance(data, str) and data.strip():
-            await _persist_user_message(chat_id=chat_id, user_id=user.user.id, content=data.strip(), session=session)
-        resume_value = data if data is not None else True
+    resume_value = False if action == "reject" else (data if data is not None else True)
 
     return StreamingResponse(
         stream_agent_response(
