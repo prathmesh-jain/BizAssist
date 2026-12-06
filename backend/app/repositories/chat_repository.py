@@ -220,8 +220,9 @@ class MessageRepository:
         session: AsyncSession,
         chat_id: str,
         resolution: str,
+        answer: str | None = None,
     ) -> int:
-        """Mark all pending interrupts in a chat as resolved."""
+        """Mark all pending interrupts in a chat as resolved, keeping the user's typed answer if any."""
         result = await session.execute(
             select(Message).where(
                 Message.chat_id == chat_id,
@@ -238,6 +239,7 @@ class MessageRepository:
                     "is_pending": False,
                     "resolution": resolution,
                     "resolved_at": datetime.now(timezone.utc).isoformat(),
+                    **({"answer": answer} if answer else {}),
                 }
                 count += 1
         await session.flush()

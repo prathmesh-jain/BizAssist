@@ -90,8 +90,18 @@ async def test_interrupt_resolution_is_persisted(make_user, client_for):
     async with session_scope() as session:
         assert await MessageRepository.mark_interrupts_resolved(session, chat_id, "accept") == 1
 
-    # Resolved interrupts are hidden, which only works if the JSON update was actually written.
-    assert (await alice.get(f"/api/chat/{chat_id}/messages")).json()["messages"] == []
+    # Answered interrupts stay as a read-only record, which only works if the JSON update was actually written.
+    resolved = (await alice.get(f"/api/chat/{chat_id}/messages")).json()["messages"]
+    assert (resolved[0]["interrupt"]["is_pending"], resolved[0]["interrupt"]["resolution"]) == (False, "accept")
+
+    # One superseded by a newer question is dropped from history.
+    async with session_scope() as session:
+        await MessageRepository.create(
+            session, chat_id=chat_id, user_id=None, role="assistant", content="",
+            interrupt={"id": "i2", "question": "Again?", "is_pending": True},
+        )
+        await MessageRepository.mark_interrupts_resolved(session, chat_id, "stale")
+    assert len((await alice.get(f"/api/chat/{chat_id}/messages")).json()["messages"]) == 1
 
 
 async def test_byok_is_required_and_server_key_is_never_used(make_user, client_for):

@@ -32,6 +32,8 @@ const InterruptBubble: React.FC<InterruptBubbleProps> = ({ chatId, interrupt }) 
         await resolveInterruptWithFiles(chatId, [file]);
     };
 
+    if (interrupt.is_pending === false) return <AnsweredInterrupt interrupt={interrupt} />;
+
     const interruptType = interrupt.interrupt_type || 'accept_decline';
     const label = {
         accept_decline: 'Needs your OK',
@@ -104,6 +106,21 @@ const InterruptBubble: React.FC<InterruptBubbleProps> = ({ chatId, interrupt }) 
         </div>
     );
 };
+
+/** An answered question, kept in the conversation as a quiet record rather than a user message. */
+function AnsweredInterrupt({ interrupt }: { interrupt: Interrupt }) {
+    const declined = interrupt.resolution === 'reject';
+    const outcome = interrupt.answer || (declined ? 'Declined' : 'Approved');
+    return (
+        <div className="mb-8 ml-11 max-w-xl rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm" role="group" aria-label="Answered question">
+            <p className="text-muted-foreground">{interrupt.question || 'Can I go ahead?'}</p>
+            <p className="mt-1 flex items-center gap-1.5 text-foreground">
+                {declined ? <X className="h-3.5 w-3.5 text-muted-foreground" /> : <Check className="h-3.5 w-3.5 text-primary" />}
+                <span className="break-words">{outcome}</span>
+            </p>
+        </div>
+    );
+}
 
 /** Show what the assistant is about to do as a readable list rather than raw JSON when possible. */
 function InterruptDetails({ data }: { data: unknown }) {

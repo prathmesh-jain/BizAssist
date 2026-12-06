@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.agents.business_context import with_business_context
 from app.agents.state import AgentState
-from app.agents.tooling import get_planner_tools
+from app.agents.tooling import agent_scratchpad, get_planner_tools, tag_agent_message
 from app.config import get_settings
 from app.services.llm_providers import supports_openai_strict_schema
 from app.services.llm_service import get_llm
@@ -165,6 +165,8 @@ async def planner_node(state: AgentState) -> dict:
         [
             SystemMessage(content=with_business_context(PLANNER_SYSTEM, state)),
             HumanMessage(content=planner_input),
+            # Results of the planner's own earlier tool calls this turn; without them it repeats the calls.
+            *agent_scratchpad(state.get("messages") or [], "planner"),
         ]
     )
     raw_response, parsed = _extract_structured_payload(result)
@@ -175,6 +177,7 @@ async def planner_node(state: AgentState) -> dict:
                 break
 
     if raw_response and getattr(raw_response, "tool_calls", None):
+        tag_agent_message(raw_response, "planner")
         return {
             "messages": [raw_response],
             "planner_iterations": planner_iterations,

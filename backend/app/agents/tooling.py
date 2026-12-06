@@ -606,6 +606,37 @@ async def common_tool_node(state: AgentState) -> dict:
     return result
 
 
+def tag_agent_message(message, agent: str):
+    """Mark an AI message with the agent that produced it (kept in checkpoints, never sent to the model)."""
+    message.response_metadata = {**(getattr(message, "response_metadata", None) or {}), "agent": agent}
+    return message
+
+
+def agent_scratchpad(messages: list, agent: str) -> list:
+    """The trailing tool rounds that `agent` itself made: its tool calls and their results, in order.
+
+    Planner and executor share one message list. Each must see the results of its own calls (or it
+    repeats them), and must not be sent the other's calls: tool names it wasn't given, and items its
+    provider may reject. A tool result is kept only together with the call that produced it.
+    """
+    rounds: list = []
+    pending_results: list = []
+    for message in reversed(messages or []):
+        if getattr(message, "type", "") == "tool":
+            pending_results.append(message)
+            continue
+        is_own_call = (
+            getattr(message, "type", "") == "ai"
+            and getattr(message, "tool_calls", None)
+            and (getattr(message, "response_metadata", None) or {}).get("agent") == agent
+        )
+        if not is_own_call:
+            break
+        rounds = [message, *reversed(pending_results), *rounds]
+        pending_results = []
+    return rounds
+
+
 def last_message_has_tool_calls(state: AgentState) -> bool:
     messages = state.get("messages") or []
     if not messages:

@@ -1,10 +1,10 @@
 import logging
 
-from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage, HumanMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.agents.business_context import with_business_context
 from app.agents.state import AgentState
-from app.agents.tooling import build_tools_for_agent, select_initial_tool_ids
+from app.agents.tooling import agent_scratchpad, build_tools_for_agent, select_initial_tool_ids, tag_agent_message
 from app.services.llm_service import get_llm
 
 logger = logging.getLogger(__name__)
@@ -31,26 +31,6 @@ Rules:
 """
 
 
-def _executor_scratchpad(messages: list[BaseMessage]) -> list[BaseMessage]:
-    scratchpad: list[BaseMessage] = []
-    index = len(messages) - 1
-
-    while index >= 0:
-        message = messages[index]
-        if isinstance(message, ToolMessage):
-            scratchpad.append(message)
-            index -= 1
-            continue
-        if isinstance(message, AIMessage) and getattr(message, "tool_calls", None):
-            scratchpad.append(message)
-            index -= 1
-            continue
-        break
-
-    scratchpad.reverse()
-    return scratchpad
-
-
 async def executor_node(state: AgentState) -> dict:
     llm = await get_llm(
         user_id=state["user_id"],
@@ -63,7 +43,7 @@ async def executor_node(state: AgentState) -> dict:
     active_tool_ids = list(state.get("active_tool_ids") or await select_initial_tool_ids(state))
     tools = await build_tools_for_agent({**state, "active_tool_ids": active_tool_ids})
     llm_with_tools = llm.bind_tools(tools)
-    scratchpad = _executor_scratchpad(state.get("messages") or [])
+    scratchpad = agent_scratchpad(state.get("messages") or [], "executor")
 
     system_content = (
         EXECUTOR_SYSTEM
@@ -82,6 +62,7 @@ async def executor_node(state: AgentState) -> dict:
         ]
     )
 
+    tag_agent_message(response, "executor")
     return {
         "messages": [response],
         "execution_completed": not bool(getattr(response, "tool_calls", None)),
