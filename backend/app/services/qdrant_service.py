@@ -16,12 +16,14 @@ settings = get_settings()
 
 @lru_cache(maxsize=1)
 def get_qdrant_client() -> QdrantClient:
-    if not settings.qdrant_url or not settings.qdrant_api_key:
-        raise RuntimeError("QDRANT_URL and QDRANT_API_KEY must be configured to use the vector store.")
+    if not settings.qdrant_url:
+        raise RuntimeError("QDRANT_URL must be configured to use the vector store.")
     normalized_url = settings.qdrant_url.rstrip("/")
+    # The API key is optional: a Qdrant reached only over the internal container network
+    # usually runs without one (and sending one over plain http makes the client warn).
     return QdrantClient(
         url=normalized_url,
-        api_key=settings.qdrant_api_key,
+        api_key=settings.qdrant_api_key.strip() or None,
         prefer_grpc=False,
         timeout=30,
     )

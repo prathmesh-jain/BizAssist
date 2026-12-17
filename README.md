@@ -403,7 +403,7 @@ you must set:
 | `GOOGLE_OAUTH_TOKEN_ENCRYPTION_KEY` | Fernet key for stored Google tokens |
 | `FIREBASE_*` | Service-account fields from the Firebase console |
 | `GOOGLE_OAUTH_CLIENT_ID` / `_SECRET` / `_REDIRECT_URI` | Redirect URI is `{FRONTEND_URL}/oauth-callback` |
-| `QDRANT_URL`, `QDRANT_API_KEY` | |
+| `QDRANT_URL`, `QDRANT_API_KEY` | `QDRANT_API_KEY` is optional: leave it empty for a Qdrant with no auth (e.g. internal container network) |
 | `CORS_ORIGINS`, `FRONTEND_URL` | Defaults suit `http://localhost:5173` |
 
 Generate a Fernet key with:
