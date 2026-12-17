@@ -1,6 +1,5 @@
 import asyncio
 import hashlib
-import io
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -8,7 +7,6 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from langchain_openai import OpenAIEmbeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from qdrant_client import models
 
 from app.config import get_settings
@@ -45,20 +43,10 @@ def _get_embeddings_model(api_key: str) -> OpenAIEmbeddings:
 
 
 def _extract_text(file_bytes: bytes, file_type: str, filename: str) -> str:
-    """Extract plain text from PDF, DOCX, or TXT."""
-    if file_type == "application/pdf":
-        import pypdf
+    """Extract plain text from PDF, DOCX, or TXT, keeping table rows together."""
+    from app.services.document_chunking import extract_text
 
-        reader = pypdf.PdfReader(io.BytesIO(file_bytes))
-        return "\n".join(page.extract_text() or "" for page in reader.pages)
-
-    if file_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
-        from docx import Document
-
-        doc = Document(io.BytesIO(file_bytes))
-        return "\n".join(p.text for p in doc.paragraphs)
-
-    return file_bytes.decode("utf-8", errors="replace")
+    return extract_text(file_bytes, file_type)
 
 
 async def ingest_document(
@@ -77,8 +65,9 @@ async def ingest_document(
     if not text.strip():
         raise ValueError("Could not extract any text from the uploaded file.")
 
-    splitter = RecursiveCharacterTextSplitter(chunk_size=settings.chunk_size, chunk_overlap=settings.chunk_overlap)
-    chunks = splitter.split_text(text)
+    from app.services.document_chunking import chunk_text
+
+    chunks = chunk_text(text, filename, size=settings.chunk_size, overlap=settings.chunk_overlap)
 
     api_key = await require_user_embedding_key(user_id, session)
     # A whole document can take longer than a search query, so ingestion gets its own client.
