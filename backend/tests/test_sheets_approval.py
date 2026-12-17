@@ -102,3 +102,30 @@ def test_approval_interrupts_with_sheet_action(monkeypatch):
 
     assert request_approval("Delete it?", {"tab": "X"}) is False
     assert seen["interrupt_type"] == "accept_decline" and seen["action_required"] == "approve_sheet_change"
+
+
+async def test_read_table_returns_tabs_headers_and_rows_in_one_call(sheets, monkeypatch):
+    from app.services import google_sheets_service
+
+    tool, calls, asked, _ = sheets
+    urls: list[str] = []
+
+    async def fake_request(user_id, organization_id, session, method, url, **kwargs):
+        urls.append(url)
+        return {"values": [["Date", "Item", "Amount"], ["2026-01-01", "Rent", "1200"], ["2026-01-02", "Tea", "40"], ["x"]]}
+
+    monkeypatch.setattr(google_sheets_service, "_sheets_request", fake_request)
+    result = await tool("sheets_read_table").ainvoke({"spreadsheet_id": "sid", "max_rows": 2})
+    assert result["ok"] is True and not asked
+    assert result["tabs"] == ["Expenses"] and result["sheet_name"] == "Expenses"
+    assert result["headers"] == ["Date", "Item", "Amount"]
+    assert result["rows"] == [["2026-01-01", "Rent", "1200"], ["2026-01-02", "Tea", "40"]]
+    assert result["truncated"] is True
+    assert len(urls) == 1 and "Expenses" in urls[0]
+
+
+async def test_read_table_falls_back_to_first_tab(sheets):
+    tool, _, _, _ = sheets
+    result = await tool("sheets_read_table").ainvoke({"spreadsheet_id": "sid", "sheet_name": "Nope"})
+    assert result["sheet_name"] == "Expenses" and "Nope" in result["note"]
+    assert result["truncated"] is False

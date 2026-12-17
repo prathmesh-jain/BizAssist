@@ -64,6 +64,24 @@ async def _resolve_sheet_tab(*, sid: str, preferred_tab: str | None, call) -> st
     return pref or "Sheet1"
 
 
+READ_TABLE_DEFAULT_ROWS = 200
+READ_TABLE_MAX_ROWS = 1000
+
+
+def _quote_tab(tab: str) -> str:
+    """A1 notation tab reference; quoted so names with spaces or symbols work."""
+    return "'" + tab.replace("'", "''") + "'"
+
+
+def _tab_titles(meta: dict | None) -> list[str]:
+    titles = [
+        (s.get("properties") or {}).get("title")
+        for s in ((meta or {}).get("sheets") or [])
+        if isinstance(s, dict)
+    ]
+    return [t for t in titles if isinstance(t, str) and t.strip()]
+
+
 # Service calls that change spreadsheet contents or structure.
 _WRITE_OPERATIONS = {
     append_values,
@@ -339,6 +357,64 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             tab = await _resolve_sheet_tab(sid=sid, preferred_tab=sheet_name, call=_call)
             parsed = await _get_headers_for_tab(sid=sid, tab=tab)
             return {"ok": True, "sheet_name": tab, "headers": parsed["headers"], "header_map": parsed["header_map"]}
+        except GoogleOAuthError as e:
+            return _error(e)
+
+    @tool("sheets_read_table")
+    async def sheets_read_table(
+        sheet_name: str | None = None,
+        max_rows: int = READ_TABLE_DEFAULT_ROWS,
+        spreadsheet_id: str | None = None,
+    ) -> dict:
+        """Read a whole sheet tab in ONE call: the tab list, the header row and the data rows.
+
+        Use this first for any question about what is in the spreadsheet ("show my sales",
+        "how many orders last week", "what columns are there"). It replaces calling
+        sheets_list_tabs, sheets_get_headers and sheets_read_range one after another.
+
+        Args:
+            sheet_name: Optional. The tab title. If omitted or not found, the first tab is used.
+            max_rows: Optional. Data rows to return below the header (default 200, max 1000).
+            spreadsheet_id: Optional. Spreadsheet ID. If omitted, the default spreadsheet is used.
+
+        Returns:
+            A dict with:
+            - ok: bool
+            - spreadsheet_id: str
+            - tabs: list[str] (all tab titles)
+            - sheet_name: str (the tab that was read)
+            - headers: list[str] (row 1)
+            - rows: list[list] (data rows under the header)
+            - truncated: bool (true when the tab may have more rows than were returned;
+              read further with sheets_read_range)
+            - error: str (present only when ok=false)
+        """
+        try:
+            sid = spreadsheet_id or await _call(get_default_spreadsheet_id)
+            if not sid:
+                return {"ok": False, "error": "No default spreadsheet configured. Connect Google Sheets again."}
+            limit = max(1, min(int(max_rows or READ_TABLE_DEFAULT_ROWS), READ_TABLE_MAX_ROWS))
+            meta = await _call(get_spreadsheet_metadata, spreadsheet_id=sid)
+            tabs = _tab_titles(meta)
+            wanted = (sheet_name or "").strip()
+            tab = wanted if wanted in tabs else (tabs[0] if tabs else wanted or "Sheet1")
+            # One extra row tells us whether the tab continues past the limit.
+            result = await _call(read_values, spreadsheet_id=sid, range_a1=f"{_quote_tab(tab)}!1:{limit + 2}")
+            values = (result.get("values") or []) if isinstance(result, dict) else []
+            headers = [str(h).strip() for h in values[0]] if values else []
+            body = values[1:]
+            out = {
+                "ok": True,
+                "spreadsheet_id": sid,
+                "tabs": tabs,
+                "sheet_name": tab,
+                "headers": headers,
+                "rows": body[:limit],
+                "truncated": len(body) > limit,
+            }
+            if wanted and wanted != tab:
+                out["note"] = f"No tab named {wanted!r}; read {tab!r} instead."
+            return out
         except GoogleOAuthError as e:
             return _error(e)
 
@@ -745,6 +821,7 @@ def get_sheets_tools(*, user_id: str, organization_id: str, role: str | None, ch
             return _error(e)
 
     return [
+        sheets_read_table,
         sheets_list_tabs,
         sheets_read_range,
         sheets_get_headers,

@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import logging
@@ -38,10 +39,9 @@ def build_document_point_id(*, organization_id: str, document_id: str, chunk_ind
 
 
 def _get_embeddings_model(api_key: str) -> OpenAIEmbeddings:
-    return OpenAIEmbeddings(
-        model=settings.embedding_model,
-        api_key=api_key,
-    )
+    from app.services.embeddings import get_embeddings
+
+    return get_embeddings(api_key)
 
 
 def _extract_text(file_bytes: bytes, file_type: str, filename: str) -> str:
@@ -81,7 +81,8 @@ async def ingest_document(
     chunks = splitter.split_text(text)
 
     api_key = await require_user_embedding_key(user_id, session)
-    embeddings_model = _get_embeddings_model(api_key)
+    # A whole document can take longer than a search query, so ingestion gets its own client.
+    embeddings_model = OpenAIEmbeddings(model=settings.embedding_model, api_key=api_key)
     embeddings = await embeddings_model.aembed_documents(chunks)
 
     # Create document record in PostgreSQL
@@ -163,13 +164,15 @@ def _build_query_filter(organization_id: str, filename: Optional[str] = None) ->
 async def retrieve(query: str, organization_id: str, user_id: str, session: AsyncSession, k: int = 5, filename: Optional[str] = None) -> str:
     """Semantic search over the organization's documents. Returns concatenated passages."""
     collection_name = get_documents_collection_name()
-    _ensure_documents_collection()
+    # Qdrant's client is synchronous: run it in a thread so a slow call doesn't stall every other request.
+    await asyncio.to_thread(_ensure_documents_collection)
     client = get_qdrant_client()
     api_key = await require_user_embedding_key(user_id, session)
     embeddings_model = _get_embeddings_model(api_key)
     query_embedding = await embeddings_model.aembed_query(query)
 
-    response = client.query_points(
+    response = await asyncio.to_thread(
+        client.query_points,
         collection_name=collection_name,
         query=query_embedding,
         limit=int(k or 5),
@@ -193,13 +196,15 @@ async def retrieve(query: str, organization_id: str, user_id: str, session: Asyn
 async def retrieve_top_filenames(query: str, organization_id: str, user_id: str, session: AsyncSession, k: int = 5) -> list[str]:
     """Return the top-matching document filenames for a query (no passages)."""
     collection_name = get_documents_collection_name()
-    _ensure_documents_collection()
+    # Qdrant's client is synchronous: run it in a thread so a slow call doesn't stall every other request.
+    await asyncio.to_thread(_ensure_documents_collection)
     client = get_qdrant_client()
     api_key = await require_user_embedding_key(user_id, session)
     embeddings_model = _get_embeddings_model(api_key)
     query_embedding = await embeddings_model.aembed_query(query)
 
-    response = client.query_points(
+    response = await asyncio.to_thread(
+        client.query_points,
         collection_name=collection_name,
         query=query_embedding,
         limit=int(k or 5),

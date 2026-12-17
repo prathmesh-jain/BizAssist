@@ -166,6 +166,28 @@ def memory_change_from_tool(tool_name: str, content) -> dict | None:
     return {"action": payload.get("action"), "id": memory.get("id"), "content": memory.get("content"), "scope": memory.get("scope")}
 
 
+# Memory makes answers better but isn't worth a long wait: past this, the reply goes ahead without it.
+MEMORY_CONTEXT_TIMEOUT_SECONDS = 2.0
+
+
+async def _memory_context_within(timeout: float, **kwargs) -> str:
+    """build_memory_context, given up on after `timeout`. It has its own session so that giving up
+    mid-query can't leave the request's session unusable."""
+    from app.services.memory_service import build_memory_context
+
+    async def build() -> str:
+        async with session_scope() as own_session:
+            return await build_memory_context(own_session, **kwargs)
+
+    started = time.monotonic()
+    try:
+        return await asyncio.wait_for(build(), timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.warning("memory.context.skipped_slow user=%s after=%sms", kwargs.get("user_id"),
+                       int((time.monotonic() - started) * 1000))
+        return ""
+
+
 async def _memory_event(*, timeout: float = 4.0, **kwargs) -> str | None:
     from app.services.memory_service import extract_memories
 
@@ -224,19 +246,34 @@ async def _stream_agent_response(
     from app.services.business_profile_service import business_context_text
     from app.services.google_calendar_service import connection_status
 
-    from app.services.memory_service import build_memory_context, recent_turns_text
+    from app.services.memory_service import recent_turns_text
+
+    # Everything before the agent starts is timed too: it's part of what the user waits for.
+    started_at = prep_step_at = time.monotonic()
+    prep_timings: list[str] = []
+
+    def prep_step(name: str) -> None:
+        nonlocal prep_step_at
+        now = time.monotonic()
+        prep_timings.append(f"{name}={int((now - prep_step_at) * 1000)}ms")
+        prep_step_at = now
 
     business_context = await business_context_text(session, organization_id)
+    prep_step("business")
     calendar_status = await connection_status(session, user_id=user_id, organization_id=organization_id)
     user_timezone = calendar_status.get("timezone") or ""
+    prep_step("calendar")
     # The last few turns help memory search with follow-ups ("what's her number?").
     recent = await MessageRepository.list_by_chat(session, chat_id, limit=8)
     recent_context = recent_turns_text(
         [(m.role, m.content) for m in reversed(recent)], current=user_message
     ) if user_message else ""
-    memory_context = await build_memory_context(
-        session, organization_id=organization_id, user_id=user_id, query=user_message, context=recent_context
+    prep_step("history")
+    memory_context = await _memory_context_within(
+        MEMORY_CONTEXT_TIMEOUT_SECONDS,
+        organization_id=organization_id, user_id=user_id, query=user_message, context=recent_context,
     ) if memory_allowed else ""
+    prep_step("memory")
 
     combined_user = (user_message or "").strip()
     if user_message_context:
@@ -260,7 +297,7 @@ async def _stream_agent_response(
     full_response = ""
     yielded_any = False
     memory_tool_used = False
-    started_at = last_step_at = time.monotonic()
+    last_step_at = time.monotonic()
     step_timings: list[str] = []
     first_token_ms: int | None = None
 
@@ -415,8 +452,9 @@ async def _stream_agent_response(
             break
 
     logger.info(
-        "agent.run.timing chat_id=%s total=%sms first_token=%sms steps=%s",
-        chat_id, int((time.monotonic() - started_at) * 1000), first_token_ms, " ".join(step_timings),
+        "agent.run.timing chat_id=%s total=%sms first_token=%sms prep=%s steps=%s",
+        chat_id, int((time.monotonic() - started_at) * 1000), first_token_ms, " ".join(prep_timings),
+        " ".join(step_timings),
     )
 
     # ── 5. Persist assistant message(s) ─────────────────────────────────────

@@ -363,7 +363,7 @@ def get_registry_control_tools(state: AgentState) -> list:
 # they need headers and ranges first.
 CHAT_FAST_TOOL_IDS = (
     "calendar_list_events", "calendar_find_free_slots", "calendar_create_event", "calendar_update_event",
-    "calendar_delete_event", "sheets_list_tabs", "sheets_read_range", "sheets_get_headers", "sheets_get_metadata",
+    "calendar_delete_event", "sheets_read_table", "sheets_list_tabs", "sheets_read_range", "sheets_get_headers", "sheets_get_metadata",
 )
 CHAT_TOOL_LIMIT = 4
 CHAT_TOOL_MIN_SCORE = 4.0  # at least one tag or tool-name match; a chance word isn't enough
@@ -392,8 +392,17 @@ def select_chat_tool_ids(state: AgentState) -> list[str]:
     for text in reversed(human_messages[-2:]):
         selected = registry.keyword_search(text, tool_ids=candidates, limit=CHAT_TOOL_LIMIT, min_score=CHAT_TOOL_MIN_SCORE)
         if selected:
-            return selected
+            return _with_sheet_table_reader(selected, candidates)
     return []
+
+
+def _with_sheet_table_reader(selected: list[str], candidates: list[str]) -> list[str]:
+    """Any spreadsheet read also gets sheets_read_table, listed first, so one call answers it
+    instead of three (list tabs, get headers, read rows)."""
+    if "sheets_read_table" not in candidates or not any(t.startswith("sheets_") for t in selected):
+        return selected
+    rest = [t for t in selected if t != "sheets_read_table"]
+    return ["sheets_read_table", *rest][:CHAT_TOOL_LIMIT]
 
 
 def get_chat_local_tools(state: AgentState) -> list:

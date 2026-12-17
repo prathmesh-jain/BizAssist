@@ -98,11 +98,10 @@ async def embed(texts: Sequence[str], api_key: str | None) -> list[list[float]] 
     """Embed texts with the shared model on this user's key; None when they have no key or it fails."""
     if not api_key or not texts:
         return None
-    from langchain_openai import OpenAIEmbeddings
+    from app.services.embeddings import get_embeddings
 
     try:
-        model = OpenAIEmbeddings(model=_settings().embedding_model, api_key=api_key)
-        return await model.aembed_documents(list(texts))
+        return await get_embeddings(api_key).aembed_documents(list(texts))
     except Exception:
         logger.warning("memory_index.embed_failed", exc_info=True)
         return None

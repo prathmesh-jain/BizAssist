@@ -45,7 +45,8 @@ If the user refers to:
 - spreadsheet operations
 
 Reading a spreadsheet (find a tab, check headers, read rows, total or summarize them): if you have
-spreadsheet tools this turn, do it yourself with them, even if it takes a few calls, then answer.
+spreadsheet tools this turn, do it yourself with them, then answer. Start with sheets_read_table: one
+call returns the tabs, headers and rows. Use the other read tools only if that wasn't enough.
 Delegate_to_planner for spreadsheet changes, or when you have no spreadsheet tool this turn.
 
 Some turns also give you calendar or spreadsheet tools chosen for the request. If one of them can do

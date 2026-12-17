@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
@@ -534,11 +535,13 @@ async def extract_memories(
     if not worth_extracting(user_text):
         return []
     actor = MemoryActor(organization_id, user_id, role)
+    started = time.monotonic()
     try:
         async with session_scope() as session:
             if not await is_memory_enabled(session, user_id):
                 return []
             existing = [m for m, _ in await find_relevant(session, actor, user_text, limit=10, context=context_text)]
+            searched = time.monotonic()
             existing_text = "\n".join(
                 f"[{m.id}] ({m.scope}, {m.kind}{', topic ' + m.topic if m.topic else ''}) {m.content}" for m in existing
             ) or "(none)"
@@ -552,6 +555,8 @@ async def extract_memories(
                       f"ASSISTANT replied:\n{(assistant_text or '')[:1500]}"),
         ])
         ops = (result.ops if isinstance(result, _MemoryOps) else _MemoryOps.model_validate(result).ops)[:3]
+        logger.info("memory.extract.timing user=%s search=%sms model=%sms", user_id,
+                    int((searched - started) * 1000), int((time.monotonic() - searched) * 1000))
     except Exception:
         logger.warning("memory.extract.failed org=%s user=%s", organization_id, user_id, exc_info=True)
         return []
