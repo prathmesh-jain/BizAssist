@@ -18,6 +18,15 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 
+async def _migrate_document_index() -> None:
+    from app.services.document_index import migrate_legacy_collection
+
+    try:
+        await asyncio.to_thread(migrate_legacy_collection)
+    except Exception:
+        logger.warning("documents.migration_failed; it will be retried at the next start", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
@@ -40,10 +49,14 @@ async def lifespan(app: FastAPI):
     from app.services import bot_service  # noqa: F401
     from app.services.jobs import run_worker
     worker_task = asyncio.create_task(run_worker(stop_event))
+    # Move documents indexed before hybrid search into the hybrid collection (once; no-op after).
+    migration_task = asyncio.create_task(_migrate_document_index())
     logger.info("Application ready ✓")
     yield
     # Shutdown
     stop_event.set()
+    if not migration_task.done():
+        migration_task.cancel()
     try:
         await sweeper_task
     except Exception:

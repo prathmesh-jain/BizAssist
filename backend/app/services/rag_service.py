@@ -7,26 +7,14 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from langchain_openai import OpenAIEmbeddings
-from qdrant_client import models
 
 from app.config import get_settings
 from app.repositories import DocumentRepository
-from app.services.qdrant_service import ensure_qdrant_collection, get_qdrant_client, qdrant_filter, qdrant_match_filter
+from app.services import document_index
 from app.services.user_settings_service import require_user_embedding_key
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
-
-
-def get_documents_collection_name() -> str:
-    return settings.qdrant_documents_collection
-
-
-def _ensure_documents_collection() -> None:
-    ensure_qdrant_collection(
-        get_documents_collection_name(),
-        keyword_indexes=("organization_id", "document_id", "filename"),
-    )
 
 
 def build_document_point_id(*, organization_id: str, document_id: str, chunk_index: int, chunk_text: str) -> str:
@@ -85,20 +73,17 @@ async def ingest_document(
         status="processing",
     )
 
-    collection_name = get_documents_collection_name()
-    _ensure_documents_collection()
-    client = get_qdrant_client()
-
     points = [
-        models.PointStruct(
-            id=build_document_point_id(
+        document_index.point(
+            build_document_point_id(
                 organization_id=organization_id,
                 document_id=document.id,
                 chunk_index=i,
                 chunk_text=chunks[i],
             ),
-            vector=embeddings[i],
-            payload={
+            chunks[i],
+            embeddings[i],
+            {
                 "organization_id": organization_id,
                 "document_id": document.id,
                 "uploaded_by_user_id": user_id,
@@ -109,11 +94,8 @@ async def ingest_document(
         )
         for i in range(len(chunks))
     ]
-    client.upsert(
-        collection_name=collection_name,
-        points=points,
-        wait=True,
-    )
+    # Qdrant's client is synchronous: run it in a thread so a slow call doesn't stall every other request.
+    await asyncio.to_thread(document_index.upsert, points)
 
     # Update document status to ready
     await DocumentRepository.update_status(
@@ -143,35 +125,21 @@ async def list_organization_documents(organization_id: str, session: AsyncSessio
     ]
 
 
-def _build_query_filter(organization_id: str, filename: Optional[str] = None) -> models.Filter:
-    conditions = [qdrant_match_filter("organization_id", organization_id)]
-    if filename:
-        conditions.append(qdrant_match_filter("filename", filename))
-    return qdrant_filter(*conditions)
+async def _search(query: str, organization_id: str, user_id: str, session: AsyncSession, k: int,
+                  filename: Optional[str] = None) -> list:
+    """Hybrid (meaning + keyword) search over the organization's documents."""
+    api_key = await require_user_embedding_key(user_id, session)
+    query_embedding = await _get_embeddings_model(api_key).aembed_query(query)
+    return await asyncio.to_thread(
+        document_index.search, query, query_embedding,
+        document_index.search_filter(organization_id, filename), int(k or 5),
+    )
 
 
 async def retrieve(query: str, organization_id: str, user_id: str, session: AsyncSession, k: int = 5, filename: Optional[str] = None) -> str:
-    """Semantic search over the organization's documents. Returns concatenated passages."""
-    collection_name = get_documents_collection_name()
-    # Qdrant's client is synchronous: run it in a thread so a slow call doesn't stall every other request.
-    await asyncio.to_thread(_ensure_documents_collection)
-    client = get_qdrant_client()
-    api_key = await require_user_embedding_key(user_id, session)
-    embeddings_model = _get_embeddings_model(api_key)
-    query_embedding = await embeddings_model.aembed_query(query)
-
-    response = await asyncio.to_thread(
-        client.query_points,
-        collection_name=collection_name,
-        query=query_embedding,
-        limit=int(k or 5),
-        query_filter=_build_query_filter(organization_id=organization_id, filename=filename),
-        with_payload=True,
-        with_vectors=False,
-    )
-
+    """Search the organization's documents. Returns concatenated passages."""
     passages: list[str] = []
-    for point in response.points:
+    for point in await _search(query, organization_id, user_id, session, k, filename):
         payload = point.payload or {}
         text = str(payload.get("text") or "").strip()
         if not text:
@@ -184,26 +152,8 @@ async def retrieve(query: str, organization_id: str, user_id: str, session: Asyn
 
 async def retrieve_top_filenames(query: str, organization_id: str, user_id: str, session: AsyncSession, k: int = 5) -> list[str]:
     """Return the top-matching document filenames for a query (no passages)."""
-    collection_name = get_documents_collection_name()
-    # Qdrant's client is synchronous: run it in a thread so a slow call doesn't stall every other request.
-    await asyncio.to_thread(_ensure_documents_collection)
-    client = get_qdrant_client()
-    api_key = await require_user_embedding_key(user_id, session)
-    embeddings_model = _get_embeddings_model(api_key)
-    query_embedding = await embeddings_model.aembed_query(query)
-
-    response = await asyncio.to_thread(
-        client.query_points,
-        collection_name=collection_name,
-        query=query_embedding,
-        limit=int(k or 5),
-        query_filter=_build_query_filter(organization_id=organization_id),
-        with_payload=True,
-        with_vectors=False,
-    )
-
     filenames: list[str] = []
-    for point in response.points:
+    for point in await _search(query, organization_id, user_id, session, k):
         payload = point.payload or {}
         filename = str(payload.get("filename") or "").strip()
         if filename and filename not in filenames:
@@ -212,18 +162,6 @@ async def retrieve_top_filenames(query: str, organization_id: str, user_id: str,
 
 
 async def delete_document_chunks(document_id: str, organization_id: str):
-    """Remove all vectors for a document from Qdrant."""
-    collection_name = get_documents_collection_name()
-    _ensure_documents_collection()
-    client = get_qdrant_client()
-
-    # Delete by document_id filter
-    client.delete(
-        collection_name=collection_name,
-        points_selector=qdrant_filter(
-            qdrant_match_filter("organization_id", organization_id),
-            qdrant_match_filter("document_id", document_id),
-        ),
-        wait=True,
-    )
+    """Remove all passages of a document from Qdrant."""
+    await asyncio.to_thread(document_index.delete_document, document_id, organization_id)
     logger.info("Deleted vectors for document %s from Qdrant", document_id)
