@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -100,10 +101,13 @@ async def embed(texts: Sequence[str], api_key: str | None) -> list[list[float]] 
         return None
     from app.services.embeddings import get_embeddings
 
+    started = time.monotonic()
     try:
-        return await get_embeddings(api_key).aembed_documents(list(texts))
+        vectors = await get_embeddings(api_key).aembed_documents(list(texts))
+        logger.info("memory.embed.timing texts=%s ms=%s", len(texts), int((time.monotonic() - started) * 1000))
+        return vectors
     except Exception:
-        logger.warning("memory_index.embed_failed", exc_info=True)
+        logger.warning("memory_index.embed_failed after=%sms", int((time.monotonic() - started) * 1000), exc_info=True)
         return None
 
 

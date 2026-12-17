@@ -57,6 +57,8 @@ def setup_logging():
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("chromadb").setLevel(logging.WARNING)
     logging.getLogger("openai").setLevel(logging.WARNING)
+    # Its only INFO line is "Retrying request in N seconds": a retried call is a slow call.
+    logging.getLogger("openai._base_client").setLevel(logging.INFO)
 
     # Hide the every-15-seconds Docker healthcheck from the access log (failures still show).
     logging.getLogger("uvicorn.access").addFilter(_SuccessfulHealthCheckFilter())
