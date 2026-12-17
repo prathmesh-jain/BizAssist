@@ -90,16 +90,24 @@ async def validate_base_url(url: str | None) -> str:
     return value
 
 
-# Models found to reject `temperature`. Which ones do changes too often to list in advance.
+# Models found to reject `temperature`, or a reasoning effort of "none". Which ones do changes too
+# often to list in advance.
 _REJECTS_TEMPERATURE: set[str] = set()
+_REJECTS_NO_REASONING: set[str] = set()
 
 
 def _rejected_temperature(exc: Exception) -> bool:
     return getattr(exc, "status_code", None) in (400, 422) and "temperature" in str(exc).lower()
 
 
+def _rejected_no_reasoning(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return getattr(exc, "status_code", None) in (400, 422) and "reasoning" in text and "'none'" in text
+
+
 class _AdaptiveTemperature:
-    """Retries once without `temperature` when a model refuses it, then stops sending it to that model."""
+    """Retries once without `temperature` when a model refuses it, then stops sending it to that model.
+    Likewise for reasoning effort "none": such models get "low", the least they accept."""
 
     def _temperature_key(self) -> str:
         return getattr(self, "model_name", None) or self.model
@@ -108,15 +116,28 @@ class _AdaptiveTemperature:
         payload = super()._get_request_payload(*args, **kwargs)
         if self._temperature_key() in _REJECTS_TEMPERATURE:
             payload.pop("temperature", None)
+        if self._temperature_key() in _REJECTS_NO_REASONING:
+            if payload.get("reasoning_effort") == "none":
+                payload["reasoning_effort"] = "low"
+            if (payload.get("reasoning") or {}).get("effort") == "none":
+                payload["reasoning"] = {**payload["reasoning"], "effort": "low"}
         return payload
+
+    def _learn_refusal(self, exc: Exception) -> bool:
+        if _rejected_temperature(exc):
+            _REJECTS_TEMPERATURE.add(self._temperature_key())
+            return True
+        if _rejected_no_reasoning(exc) and self._temperature_key() not in _REJECTS_NO_REASONING:
+            _REJECTS_NO_REASONING.add(self._temperature_key())
+            return True
+        return False
 
     async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
         try:
             return await super()._agenerate(*args, **kwargs)
         except Exception as exc:
-            if not _rejected_temperature(exc):
+            if not self._learn_refusal(exc):
                 raise
-        _REJECTS_TEMPERATURE.add(self._temperature_key())
         return await super()._agenerate(*args, **kwargs)
 
     async def _astream(self, *args: Any, **kwargs: Any) -> Any:
@@ -126,9 +147,8 @@ class _AdaptiveTemperature:
                 yield chunk
             return
         except Exception as exc:
-            if not _rejected_temperature(exc):
+            if not self._learn_refusal(exc):
                 raise
-        _REJECTS_TEMPERATURE.add(self._temperature_key())
         async for chunk in super()._astream(*args, **kwargs):
             yield chunk
 

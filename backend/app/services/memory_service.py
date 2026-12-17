@@ -402,6 +402,19 @@ def describe_tool_activity(tool_name: str, args: dict, result: dict) -> tuple[st
 _KIND_LABEL = {"fact": "fact", "preference": "preference", "decision": "decision", "contact": "contact"}
 
 
+_SMALL_TALK_WORDS = frozenset(
+    "hi hii hello hey hiya yo hola namaste good morning afternoon evening night thanks thank you thx ty "
+    "ok okay k cool great nice awesome perfect sure fine got it bye goodbye cheers welcome there all "
+    "much so a lot again".split()
+)
+
+
+def is_small_talk(text: str | None) -> bool:
+    """A short message made only of greeting, thanks or acknowledgement words ("Hi", "thanks a lot!")."""
+    words = re.findall(r"[a-z]+", (text or "").lower())
+    return 0 < len(words) <= 5 and all(word in _SMALL_TALK_WORDS for word in words)
+
+
 async def build_memory_context(
     session: AsyncSession, *, organization_id: str, user_id: str, query: str | None, context: str | None = None
 ) -> str:
@@ -413,7 +426,10 @@ async def build_memory_context(
             return ""
         actor = MemoryActor(organization_id, user_id, None)
         core = await MemoryRepository.core(session, organization_id, user_id, limit=6)
-        relevant = [m for m, _ in await find_relevant(session, actor, query or "", limit=8, context=context)]
+        # Greetings and thanks have nothing to look up; skipping the search saves an embedding round trip.
+        relevant = [] if is_small_talk(query) else [
+            m for m, _ in await find_relevant(session, actor, query or "", limit=8, context=context)
+        ]
         activity = await MemoryRepository.recent_activity(session, organization_id, user_id, days=14, limit=6)
     except Exception:
         logger.warning("memory.context.failed org=%s user=%s", organization_id, user_id, exc_info=True)
