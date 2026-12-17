@@ -15,6 +15,10 @@ settings = get_settings()
 
 # gpt-5, gpt-5-mini, gpt-5-nano (with optional date). Later 5.x models name their efforts differently.
 _GPT5_MINIMAL_EFFORT = re.compile(r"^gpt-5(-mini|-nano)?(-\d{4}-\d{2}-\d{2})?$")
+# GPT-5.1 and later, and GPT-6: reasoning can be turned off ("none"), and must be for tool calls on some of
+# them (gpt-5.6-luna rejects tools with reasoning on). Reasoning made routing slower and more tool-happy
+# without better answers here. Models that refuse "none" fall back to "low" (see llm_providers).
+_NO_REASONING = re.compile(r"^gpt-(5\.\d+|6(\.\d+)?)(-[a-z]+)*(-\d{4}-\d{2}-\d{2})?$")
 
 
 async def get_llm(
@@ -62,6 +66,8 @@ async def get_llm(
     # GPT-5 models reason by default, which took a planner call to 12s+. Routing-style work doesn't need it.
     if credentials.provider == "openai" and purpose in ("fast", "nano") and _GPT5_MINIMAL_EFFORT.match(model_name or ""):
         kwargs.setdefault("reasoning_effort", "minimal")
+    elif credentials.provider == "openai" and _NO_REASONING.match(model_name or "") and not (model_name or "").endswith("-pro"):
+        kwargs.setdefault("reasoning_effort", "none")
 
     logger.info(f"Initializing LLM: {model_name} (temp={temperature}, streaming={streaming}, retries={max_retries})")
 

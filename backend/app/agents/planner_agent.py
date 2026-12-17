@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.agents.business_context import with_business_context
 from app.agents.state import AgentState
-from app.agents.tooling import agent_scratchpad, get_planner_tools, tag_agent_message
+from app.agents.tooling import agent_scratchpad, get_planner_tools, select_initial_tool_ids, tag_agent_message
 from app.config import get_settings
 from app.services.llm_providers import supports_openai_strict_schema
 from app.services.llm_service import get_llm
@@ -39,7 +39,9 @@ Your job:
 Rules:
 1. Do not answer the user directly.
 2. Use request_clarification if a critical detail is missing.
-3. Use search_available_tools if executor capabilities need to be explored.
+3. Use search_available_tools at most once, and only if you can't tell which kind of tool the work needs.
+   The executor receives the tools you find and searches for tools itself, so don't search to confirm them.
+   Don't fetch data the executor will fetch anyway (rows, events, document passages); plan the steps instead.
 4. Keep the plan concise, operational, and grounded.
 5. Calendar and meeting requests always mean the user's own connected Google Calendar. Never ask which
    calendar or account. Copy relative dates ("tomorrow at 3 PM") into the plan word for word: the executor
@@ -197,6 +199,15 @@ async def planner_node(state: AgentState) -> dict:
         if not execution_steps:
             execution_steps = [execution_plan]
 
+        # Hand the executor its tools now: the ones the planner found plus a search for the plan itself,
+        # so the executor starts working instead of searching again.
+        planned_tool_ids = list(state.get("active_tool_ids") or [])
+        for tool_id in await select_initial_tool_ids({**state, "execution_query": execution_query,
+                                                      "execution_plan": execution_plan,
+                                                      "execution_steps": execution_steps}):
+            if tool_id not in planned_tool_ids:
+                planned_tool_ids.append(tool_id)
+
         return {
             "execution_query": execution_query,
             "execution_plan": execution_plan,
@@ -204,7 +215,7 @@ async def planner_node(state: AgentState) -> dict:
             "execution_completed": False,
             "planner_iterations": 0,
             "active_agent": "executor",
-            "active_tool_ids": [],
+            "active_tool_ids": planned_tool_ids,
             "progress_event": {
                 "stage": "plan_ready",
                 "message": "Plan ready. Executing the task now.",

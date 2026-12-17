@@ -427,7 +427,8 @@ def get_planner_tools(state: AgentState) -> list:
     tools = get_clarification_tools(state)
     tools.extend(get_rag_tools(state))
     tools.extend(get_document_listing_tools(state))
-    tools.extend(get_registry_control_tools(state))
+    if not searched_tools_already(state, "planner"):
+        tools.extend(get_registry_control_tools(state))
     tools.extend(get_chat_attachment_read_tools(user_id=user_id, chat_id=chat_id))
     tools.extend(t for t in get_memory_tools_for(state) if t.name == "recall_memory")
     return restrict(state, tools)
@@ -451,7 +452,7 @@ async def build_tools_for_agent(state: AgentState) -> list:
 
     registry = get_tool_registry()
     active_tool_ids = list(state.get("active_tool_ids") or await select_initial_tool_ids(state))
-    tools = get_registry_control_tools(state)
+    tools = [] if searched_tools_already(state, "executor") else get_registry_control_tools(state)
     tools.extend(registry.load(active_tool_ids, state))
 
     loaded_names = {tool.name for tool in tools}
@@ -635,6 +636,16 @@ def agent_scratchpad(messages: list, agent: str) -> list:
         rounds = [message, *reversed(pending_results), *rounds]
         pending_results = []
     return rounds
+
+
+def searched_tools_already(state: AgentState, agent: str) -> bool:
+    """Whether `agent` has a tool-search result this turn. One search is allowed per agent: repeated
+    searches were the main cause of slow multi-step requests (each round is a full model call).
+    Only completed searches count, so the tool step that runs the first search still has the tool."""
+    return any(
+        getattr(message, "type", "") == "tool" and getattr(message, "name", "") == "search_available_tools"
+        for message in agent_scratchpad(state.get("messages") or [], agent)
+    )
 
 
 def last_message_has_tool_calls(state: AgentState) -> bool:
