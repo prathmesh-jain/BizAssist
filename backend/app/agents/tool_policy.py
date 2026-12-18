@@ -16,7 +16,7 @@ TOOL_GROUPS: dict[str, tuple[str, ...]] = {
     "memory": ("remember", "forget_memory", "recall_memory"),
     "calendar_read": ("calendar_now", "calendar_list_events", "calendar_find_free_slots"),
     "calendar_write": ("calendar_create_event", "calendar_update_event", "calendar_delete_event"),
-    "sheets_read": ("sheets_list_tabs", "sheets_read_range", "sheets_get_headers", "sheets_get_metadata"),
+    "sheets_read": ("sheets_read_table", "sheets_list_tabs", "sheets_read_range", "sheets_get_headers", "sheets_get_metadata"),
     "sheets_write": (
         "sheets_append_values", "sheets_update_values", "sheets_clear_values", "sheets_batch_update",
         "sheets_create_tab", "sheets_rename_tab", "sheets_delete_tab", "sheets_resize_grid",

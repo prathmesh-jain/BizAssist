@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import hashlib
 import json
 import logging
@@ -77,11 +79,9 @@ async def resolve_embedding_api_key(user_id: str | None = None) -> str:
 
 
 async def get_tool_catalog_embeddings_model(user_id: str | None = None) -> OpenAIEmbeddings:
-    api_key = await resolve_embedding_api_key(user_id=user_id)
-    return OpenAIEmbeddings(
-        model=settings.embedding_model,
-        api_key=api_key,
-    )
+    from app.services.embeddings import get_embeddings
+
+    return get_embeddings(await resolve_embedding_api_key(user_id=user_id))
 
 
 def build_tool_catalog_payload(metadata: Any) -> dict[str, str]:
@@ -210,12 +210,14 @@ async def query_tool_catalog(
         return []
 
     collection_name = get_tool_catalog_collection_name()
-    ensure_qdrant_collection(collection_name)
+    # Qdrant's client is synchronous: run it in a thread so a slow call doesn't stall every other request.
+    await asyncio.to_thread(ensure_qdrant_collection, collection_name)
     client = get_qdrant_client()
     embeddings_model = await get_tool_catalog_embeddings_model(user_id=user_id)
     query_embedding = await embeddings_model.aembed_query(normalized_query)
 
-    response = client.query_points(
+    response = await asyncio.to_thread(
+        client.query_points,
         collection_name=collection_name,
         query=query_embedding,
         limit=max(int(limit or 5) + len(exclude_ids or set()) + 5, int(limit or 5)),

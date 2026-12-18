@@ -16,18 +16,42 @@ settings = get_settings()
 
 @lru_cache(maxsize=1)
 def get_qdrant_client() -> QdrantClient:
-    if not settings.qdrant_url or not settings.qdrant_api_key:
-        raise RuntimeError("QDRANT_URL and QDRANT_API_KEY must be configured to use the vector store.")
+    if not settings.qdrant_url:
+        raise RuntimeError("QDRANT_URL must be configured to use the vector store.")
     normalized_url = settings.qdrant_url.rstrip("/")
+    # The API key is optional: a Qdrant reached only over the internal container network
+    # usually runs without one (and sending one over plain http makes the client warn).
     return QdrantClient(
         url=normalized_url,
-        api_key=settings.qdrant_api_key,
+        api_key=settings.qdrant_api_key.strip() or None,
         prefer_grpc=False,
         timeout=30,
     )
 
 
+# Collections (with their indexes) known to exist in this process: checking took a network
+# round trip on every search.
+_ready_collections: set[tuple[str, tuple[str, ...]]] = set()
+
+
 def ensure_qdrant_collection(
+    collection_name: str,
+    *,
+    keyword_indexes: Sequence[str] | None = None,
+) -> None:
+    key = (collection_name, tuple(keyword_indexes or ()))
+    if key in _ready_collections:
+        return
+    _ensure_qdrant_collection(collection_name, keyword_indexes=keyword_indexes)
+    _ready_collections.add(key)
+
+
+def reset_ready_collections() -> None:
+    """For tests and scripts that drop collections."""
+    _ready_collections.clear()
+
+
+def _ensure_qdrant_collection(
     collection_name: str,
     *,
     keyword_indexes: Sequence[str] | None = None,

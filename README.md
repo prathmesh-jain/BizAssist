@@ -148,9 +148,19 @@ multimodal OCR call. The text is stored per chat under `backend/tmp/chats/{chat_
 `CHAT_TMP_TTL_SECONDS` (default 24h).
 
 **Organization documents** (PDF, DOCX, TXT) uploaded on the Documents page are extracted, chunked
-(`CHUNK_SIZE=1200`, `CHUNK_OVERLAP=120`), embedded with `EMBEDDING_MODEL` (default `text-embedding-3-small`),
-and stored in Qdrant (`QDRANT_DOCUMENTS_COLLECTION`, default `business_docs`). Retrieval is filtered by
-organization, so every member shares the same knowledge base. Document records live in Postgres.
+(`CHUNK_SIZE=1200`), embedded with `EMBEDDING_MODEL` (default `text-embedding-3-small`), and stored in
+Qdrant (collection `<QDRANT_DOCUMENTS_COLLECTION>_hybrid`, default `business_docs_hybrid`). Retrieval is
+filtered by organization, so every member shares the same knowledge base. Document records live in Postgres.
+
+- Extraction keeps tables usable (`app/services/document_chunking.py`): PDF pages are read in layout mode
+  with columns as `a | b | c`, and Word paragraphs and tables are read in document order.
+- Every chunk starts with `[file — section]`, and a table that continues into the next chunk repeats its
+  header row, so numbers keep their year and column.
+- Search is hybrid (`app/services/document_index.py`): embeddings for meaning plus BM25 for exact tokens
+  such as invoice or GST numbers, combined with Qdrant's score fusion (DBSF).
+- Documents indexed before hybrid search (the old dense-only `QDRANT_DOCUMENTS_COLLECTION`) are copied into
+  the hybrid collection at startup, keeping their vectors, and the old collection is then removed. They keep
+  their old chunking; re-upload them to get the table handling above.
 
 ## Long-term memory
 
@@ -403,7 +413,7 @@ you must set:
 | `GOOGLE_OAUTH_TOKEN_ENCRYPTION_KEY` | Fernet key for stored Google tokens |
 | `FIREBASE_*` | Service-account fields from the Firebase console |
 | `GOOGLE_OAUTH_CLIENT_ID` / `_SECRET` / `_REDIRECT_URI` | Redirect URI is `{FRONTEND_URL}/oauth-callback` |
-| `QDRANT_URL`, `QDRANT_API_KEY` | |
+| `QDRANT_URL`, `QDRANT_API_KEY` | `QDRANT_API_KEY` is optional: leave it empty for a Qdrant with no auth (e.g. internal container network) |
 | `CORS_ORIGINS`, `FRONTEND_URL` | Defaults suit `http://localhost:5173` |
 
 Generate a Fernet key with:

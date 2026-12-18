@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -98,13 +99,15 @@ async def embed(texts: Sequence[str], api_key: str | None) -> list[list[float]] 
     """Embed texts with the shared model on this user's key; None when they have no key or it fails."""
     if not api_key or not texts:
         return None
-    from langchain_openai import OpenAIEmbeddings
+    from app.services.embeddings import get_embeddings
 
+    started = time.monotonic()
     try:
-        model = OpenAIEmbeddings(model=_settings().embedding_model, api_key=api_key)
-        return await model.aembed_documents(list(texts))
+        vectors = await get_embeddings(api_key).aembed_documents(list(texts))
+        logger.info("memory.embed.timing texts=%s ms=%s", len(texts), int((time.monotonic() - started) * 1000))
+        return vectors
     except Exception:
-        logger.warning("memory_index.embed_failed", exc_info=True)
+        logger.warning("memory_index.embed_failed after=%sms", int((time.monotonic() - started) * 1000), exc_info=True)
         return None
 
 

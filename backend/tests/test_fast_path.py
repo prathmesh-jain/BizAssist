@@ -21,7 +21,8 @@ def select(*messages, timezone="Asia/Kolkata"):
     ("Book a call with priya@acme.com next Monday at 11 AM", "calendar_create_event"),
     ("Move my 4 PM meeting to Friday", "calendar_update_event"),
     ("Cancel tomorrow's standup", "calendar_delete_event"),
-    ("read the transactions from my spreadsheet", "sheets_read_range"),
+    ("read the transactions from my spreadsheet", "sheets_read_table"),
+    ("what columns are in my sheet", "sheets_read_table"),
 ])
 def test_requests_select_the_right_tool_first(message, expected):
     selected = select(message)

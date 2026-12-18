@@ -359,6 +359,14 @@ def get_tool_registry() -> ToolRegistry:
         registry,
         [
             ToolMetadata(
+                id="sheets_read_table",
+                name="sheets_read_table",
+                description="Read a spreadsheet tab in one call: tab list, headers and data rows.",
+                integration="google_sheets",
+                tags=("spreadsheet", "sheet", "sheets", "excel", "read", "rows", "table", "data", "tabs", "headers", "columns"),
+                examples=("show my spreadsheet", "what is in my sheet", "summarize my sales data"),
+            ),
+            ToolMetadata(
                 id="sheets_list_tabs",
                 name="sheets_list_tabs",
                 description="List worksheet tabs in a spreadsheet.",

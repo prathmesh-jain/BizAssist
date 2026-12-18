@@ -112,3 +112,43 @@ def test_small_talk_skips_memory_search(text, small):
     from app.services.memory_service import is_small_talk
 
     assert is_small_talk(text) is small
+
+
+def test_embedding_clients_are_reused_per_key():
+    from app.services.embeddings import get_embeddings
+
+    a = get_embeddings("sk-test-a")
+    assert get_embeddings("sk-test-a") is a
+    assert get_embeddings("sk-test-b") is not a
+    assert a.request_timeout == 10 and a.max_retries == 1
+
+
+def test_qdrant_collection_is_checked_once(monkeypatch):
+    from app.services import qdrant_service
+
+    checks: list[str] = []
+    monkeypatch.setattr(qdrant_service, "_ensure_qdrant_collection", lambda name, *a, **k: checks.append(name))
+    qdrant_service.reset_ready_collections()
+    qdrant_service.ensure_qdrant_collection("tools")
+    qdrant_service.ensure_qdrant_collection("tools")
+    assert checks == ["tools"]
+    qdrant_service.reset_ready_collections()
+
+
+async def test_slow_memory_search_is_skipped(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from app.services import chat_service, memory_service
+
+    @asynccontextmanager
+    async def fake_scope():
+        yield None
+
+    async def slow(session, **kwargs):
+        await asyncio.sleep(5)
+        return "never"
+
+    monkeypatch.setattr(chat_service, "session_scope", fake_scope)
+    monkeypatch.setattr(memory_service, "build_memory_context", slow)
+    assert await chat_service._memory_context_within(0.05, user_id="u") == ""
