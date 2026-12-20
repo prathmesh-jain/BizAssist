@@ -49,13 +49,13 @@ async def ingest_document(
     Extract text -> chunk -> embed -> store in Qdrant.
     Also records the document in PostgreSQL.
     """
+    from app.services.document_chunking import chunk_document
+
     text = _extract_text(file_bytes, file_type, filename)
-    if not text.strip():
+    pieces = chunk_document(text, filename, size=settings.chunk_size, overlap=settings.chunk_overlap)
+    if not pieces:
         raise ValueError("Could not extract any text from the uploaded file.")
-
-    from app.services.document_chunking import chunk_text
-
-    chunks = chunk_text(text, filename, size=settings.chunk_size, overlap=settings.chunk_overlap)
+    chunks = [piece.text for piece in pieces]
 
     api_key = await require_user_embedding_key(user_id, session)
     # A whole document can take longer than a search query, so ingestion gets its own client.
@@ -90,6 +90,9 @@ async def ingest_document(
                 "filename": filename,
                 "chunk_index": i,
                 "text": chunks[i],
+                "section": pieces[i].section,
+                "page_start": pieces[i].page_start,
+                "page_end": pieces[i].page_end,
             },
         )
         for i in range(len(chunks))
@@ -134,6 +137,32 @@ async def _search(query: str, organization_id: str, user_id: str, session: Async
         document_index.search, query, query_embedding,
         document_index.search_filter(organization_id, filename), int(k or 5),
     )
+
+
+def citation_id(point_id) -> str:
+    """Short, stable tag for a passage, cited in answers as [#xxxxxx]."""
+    return hashlib.sha256(str(point_id).encode()).hexdigest()[:6]
+
+
+async def retrieve_passages(query: str, organization_id: str, user_id: str, session: AsyncSession, k: int = 5,
+                            filename: Optional[str] = None) -> list[dict]:
+    """Search the organization's documents. Returns citable passages: id, file, pages, section, text."""
+    from app.services.document_chunking import page_label
+
+    passages: list[dict] = []
+    for point in await _search(query, organization_id, user_id, session, k, filename):
+        payload = point.payload or {}
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            continue
+        passages.append({
+            "id": citation_id(point.id),
+            "filename": str(payload.get("filename") or "unknown"),
+            "pages": page_label(payload.get("page_start"), payload.get("page_end")),
+            "section": str(payload.get("section") or ""),
+            "text": text,
+        })
+    return passages
 
 
 async def retrieve(query: str, organization_id: str, user_id: str, session: AsyncSession, k: int = 5, filename: Optional[str] = None) -> str:

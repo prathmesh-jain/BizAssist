@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.repositories import ChatRepository, MessageRepository
 from app.db.base import session_scope
+from app.services.citations import check_answer, passages_from_tool, stored_sources
 from app.services.llm_providers import text_of
 
 logger = logging.getLogger(__name__)
@@ -297,6 +298,10 @@ async def _stream_agent_response(
     full_response = ""
     yielded_any = False
     memory_tool_used = False
+    # Document passages retrieved this turn, by citation id; and whether other systems were used.
+    turn_passages: dict[str, dict] = {}
+    searched_documents = False
+    used_other_systems = False
     last_step_at = time.monotonic()
     step_timings: list[str] = []
     first_token_ms: int | None = None
@@ -391,15 +396,17 @@ async def _stream_agent_response(
                                         for tc in m.tool_calls:
                                             yield f"data: {json.dumps({'type': 'tool_start', 'name': tc['name']})}\n\n"
 
-                                    if hasattr(m, "content") and m.content:
-                                        citations = list(dict.fromkeys(re.findall(r"\[Source:\s*([^\]]+)\]", str(m.content))))
-                                        if citations:
-                                            yield f"data: {json.dumps({'type': 'source', 'name': 'RAG Retrieval', 'citations': citations[:6]})}\n\n"
 
                         if node_name == "tools" and isinstance(node_output, dict):
                             for m in node_output.get("messages") or []:
                                 if getattr(m, "type", "") == "tool" and getattr(m, "name", None):
                                     yield f"data: {json.dumps({'type': 'tool_end', 'name': m.name})}\n\n"
+                                    if m.name == "rag_retrieve":
+                                        searched_documents = True
+                                        for passage in passages_from_tool(m.content):
+                                            turn_passages[passage["id"]] = passage
+                                    elif m.name.startswith(("sheets_", "calendar_")):
+                                        used_other_systems = True
                                     change = calendar_change_event(m.name, m.content)
                                     if change:
                                         yield f"data: {json.dumps({'type': 'calendar_change', **change})}\n\n"
@@ -462,6 +469,21 @@ async def _stream_agent_response(
     all_msgs = final_state.values.get("messages") or []
     new_msgs = new_messages_since(pre_run_messages, all_msgs)
 
+    assistant_reply = next(
+        (text_of(m.content) for m in reversed(new_msgs or []) if m.type == "ai" and not getattr(m, "tool_calls", None)),
+        full_response,
+    )
+    verification = None
+    if assistant_reply:
+        verification = check_answer(
+            assistant_reply, turn_passages, question=user_message or "", searched=searched_documents,
+            other_tools_used=used_other_systems,
+        )
+        if verification:
+            logger.info("documents.citation_check chat_id=%s status=%s problems=%s", chat_id,
+                        verification["status"], "; ".join(verification["problems"]) or "-")
+    final_ai = next((m for m in reversed(new_msgs or []) if m.type == "ai" and not getattr(m, "tool_calls", None)), None)
+
     if new_msgs:
         for m in new_msgs:
             # Skip the run's own human message: the router already persisted it.
@@ -488,7 +510,11 @@ async def _stream_agent_response(
                 role=role,
                 content=text_of(m.content),
                 tool_calls=m_tool_calls,
+                sources=stored_sources(verification) if m is final_ai else None,
             )
+
+    if verification:
+        yield f"data: {json.dumps({'type': 'verification', **stored_sources(verification)})}\n\n"
 
     title_event = await _title_event(title_task, chat_id)
     if title_event:
@@ -496,10 +522,6 @@ async def _stream_agent_response(
 
     # Learn from this exchange in the background. Wait briefly so a quick result can show as
     # "Memory updated" under the reply; a slow one simply finishes after the response ends.
-    assistant_reply = next(
-        (text_of(m.content) for m in reversed(new_msgs or []) if m.type == "ai" and not getattr(m, "tool_calls", None)),
-        full_response,
-    )
     if user_message and not is_resume and not memory_tool_used and assistant_reply and memory_allowed:
         memory_event = await _memory_event(
             organization_id=organization_id, user_id=user_id, role=role, chat_id=chat_id,

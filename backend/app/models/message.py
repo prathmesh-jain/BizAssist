@@ -35,4 +35,5 @@ class MessagePublic(BaseModel):
     tool_calls: Optional[list[dict]] = None
     attachments: Optional[list[AttachmentPublic]] = None
     interrupt: Optional[dict] = None
+    sources: Optional[dict] = None  # cited document passages and the citation check
     created_at: datetime

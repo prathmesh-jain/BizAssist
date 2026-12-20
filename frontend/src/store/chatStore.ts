@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import apiClient, { getRequestHeaders } from '../api/client';
 import { triggerUnauthorized } from '../api/client';
-import type { Chat, Message, ToolStatus, ToolCall, CalendarChange, MemoryChange } from '../types';
+import type { Chat, Message, MessageSources, ToolStatus, ToolCall, CalendarChange, MemoryChange } from '../types';
 
 interface ChatState {
     chats: Chat[];
@@ -37,7 +37,7 @@ const getApiBase = () => {
 };
 
 interface ChatStreamEvent {
-    type: 'token' | 'interrupt' | 'tool_start' | 'tool_end' | 'source' | 'title_update' | 'status' | 'calendar_change' | 'memory_updated' | 'error' | 'done';
+    type: 'token' | 'interrupt' | 'tool_start' | 'tool_end' | 'source' | 'verification' | 'title_update' | 'status' | 'calendar_change' | 'memory_updated' | 'error' | 'done';
     content?: string | { 
         question: string; 
         interrupt_type?: 'file_upload' | 'text_input' | 'yes_no_confirmation' | 'accept_decline';
@@ -56,6 +56,9 @@ interface ChatStreamEvent {
     start?: string;
     meet_link?: string;
     changes?: MemoryChange[];
+    status?: MessageSources['status'];
+    problems?: string[];
+    sources?: MessageSources['sources'];
 }
 
 const isPendingInterrupt = (m: Message) => !!m.interrupt && m.interrupt.is_pending !== false;
@@ -85,6 +88,7 @@ async function handleStream(
     let buffer = '';
     let hasReceivedFirstToken = false;
     const pendingToolMeta: Record<string, { citations?: string[] }> = {};
+    let answerSources: MessageSources | null = null;
 
     while (true) {
         const { done, value } = await reader.read();
@@ -186,6 +190,13 @@ async function handleStream(
                         )
                     }));
 
+                } else if (parsed.type === 'verification') {
+                    answerSources = {
+                        status: parsed.status ?? 'unverified',
+                        problems: Array.isArray(parsed.problems) ? parsed.problems.map(String) : [],
+                        sources: Array.isArray(parsed.sources) ? parsed.sources : [],
+                    };
+
                 } else if (parsed.type === 'calendar_change') {
                     const change: CalendarChange = {
                         action: parsed.action ?? 'updated',
@@ -248,6 +259,7 @@ async function handleStream(
                 status: t.status as ToolStatus,
                 citations: t.citations
             })),
+            sources: answerSources,
             created_at: new Date().toISOString()
         };
         set((state: ChatState) => ({

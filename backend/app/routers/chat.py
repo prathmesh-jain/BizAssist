@@ -265,6 +265,7 @@ async def get_messages(
                 tool_calls=m.tool_calls,
                 attachments=m.attachments,
                 interrupt=m.interrupt,
+                sources=m.sources,
                 created_at=m.created_at,
             )
             for m in messages
