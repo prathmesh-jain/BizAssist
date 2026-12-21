@@ -174,17 +174,18 @@ def get_core_tools(state: AgentState) -> list:
 
     @tool("rag_retrieve")
     async def rag_retrieve(query: str, k: int = 5, filename: Optional[str] = None) -> dict:
-        """Retrieve relevant passages from indexed business documents.
-        Use this for direct knowledge-base lookup and single-step document questions.
-        Optionally filter by a specific filename to focus the search.
+        """Search the organization's indexed business documents and return citable passages.
+        Use this for any question about what the documents say. Optionally filter by a specific filename.
+        Each passage has a `cite` tag such as [#a3f91c]: put the tag right after every statement or figure
+        taken from that passage.
         """
         from app.db.base import session_scope
-        from app.services.rag_service import retrieve
+        from app.services.rag_service import retrieve_passages
         from app.services.user_settings_service import UserSettingsError
 
         try:
             async with session_scope() as session:
-                ctx = await retrieve(
+                passages = await retrieve_passages(
                     query=query,
                     organization_id=organization_id,
                     user_id=user_id,
@@ -194,7 +195,18 @@ def get_core_tools(state: AgentState) -> list:
                 )
         except UserSettingsError as exc:
             return {"ok": False, "error": str(exc)}
-        return {"ok": True, "query": query, "k": int(k or 5), "filename": filename, "context": ctx}
+        if not passages:
+            return {"ok": True, "query": query, "passages": [],
+                    "note": "Nothing relevant was found in the documents."}
+        return {
+            "ok": True,
+            "query": query,
+            "passages": [
+                {"cite": f"[#{p['id']}]", "file": p["filename"], "pages": p["pages"], "section": p["section"],
+                 "text": p["text"]}
+                for p in passages
+            ],
+        }
 
     return [request_clarification, rag_retrieve]
 

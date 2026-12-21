@@ -23,6 +23,8 @@ class Message(Base, TimestampMixin):
     tool_calls: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     attachments: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     interrupt: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Answers from documents: cited passages and the citation check (app/services/citations.py).
+    sources: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     __table_args__ = (
         Index("ix_messages_chat_created", "chat_id", "created_at"),

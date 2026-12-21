@@ -158,9 +158,18 @@ filtered by organization, so every member shares the same knowledge base. Docume
   header row, so numbers keep their year and column.
 - Search is hybrid (`app/services/document_index.py`): embeddings for meaning plus BM25 for exact tokens
   such as invoice or GST numbers, combined with Qdrant's score fusion (DBSF).
+- Answers from documents are cited (`app/services/citations.py`). Every passage `rag_retrieve` returns has a
+  tag such as `[#a3f91c]`, which the model puts after each fact it takes from it. Each passage also stores its
+  file, PDF page(s) and section. After the answer has streamed, a check runs without another model call:
+  every tag must be a passage retrieved in this turn, the answer must cite at least one, and every figure must
+  appear in a cited passage, directly, in other units (lakh/crore, thousands, millions), or as a calculation
+  the answer shows with cited inputs ("22.1 (512.3 − 490.2)"). The result is saved with the message
+  (`messages.sources`). The UI numbers the citations, lists the sources with page numbers (click to read the
+  quoted passage), and flags an answer that fails the check. A document question answered without searching
+  is flagged too; when the documents don't have the answer, the reply says so instead of guessing.
 - Documents indexed before hybrid search (the old dense-only `QDRANT_DOCUMENTS_COLLECTION`) are copied into
   the hybrid collection at startup, keeping their vectors, and the old collection is then removed. They keep
-  their old chunking; re-upload them to get the table handling above.
+  their old chunking and have no page numbers; re-upload them to get the table handling and page citations.
 
 ## Long-term memory
 

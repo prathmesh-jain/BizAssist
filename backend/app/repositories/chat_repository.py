@@ -159,6 +159,7 @@ class MessageRepository:
         tool_calls: Optional[dict] = None,
         attachments: Optional[dict] = None,
         interrupt: Optional[dict] = None,
+        sources: Optional[dict] = None,
     ) -> Message:
         """Create a new message."""
         message = Message(
@@ -170,6 +171,7 @@ class MessageRepository:
             tool_calls=tool_calls,
             attachments=attachments,
             interrupt=interrupt,
+            sources=sources,
         )
         session.add(message)
         await session.flush()

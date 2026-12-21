@@ -59,3 +59,20 @@ def test_long_prose_is_split_without_losing_text():
     chunks = chunk_text(para, "notes.txt", size=500)
     assert len(chunks) > 5 and all(c.startswith("[notes.txt]") for c in chunks)
     assert all(len(c) < 600 for c in chunks)
+
+
+def test_pdf_chunks_record_their_pages():
+    from app.services.document_chunking import _PAGE_MARK, chunk_document, page_label
+
+    def page(n):
+        return f"{_PAGE_MARK}{n}>>>"
+
+    rows = "\n".join(f"Row {i} | {i}.5" for i in range(40))
+    text = f"{page(1)}\nSummary\n\nRevenue grew.\n{page(2)}\nLedger\n\nItem | Amount\n{rows}\n{page(3)}\nNotes\n\nAll good."
+    chunks = chunk_document(text, "r.pdf", size=300)
+    assert (chunks[0].page_start, chunks[0].section) == (1, "Summary")
+    assert all("bizassist-page" not in c.text for c in chunks)
+    ledger = [c for c in chunks if c.section == "Ledger"]
+    assert ledger and all(c.page_start == c.page_end == 2 for c in ledger)
+    assert chunks[-1].page_start == 3 and chunks[-1].section == "Notes"
+    assert page_label(2, 2) == "p. 2" and page_label(2, 3) == "pp. 2–3" and page_label(None, None) == ""

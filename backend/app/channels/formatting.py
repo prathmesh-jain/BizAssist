@@ -15,7 +15,7 @@ _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", re.M)
 _BULLET = re.compile(r"^(\s*)[-*+]\s+", re.M)
 _CODE_BLOCK = re.compile(r"```[a-zA-Z0-9_-]*\n?(.*?)```", re.S)
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")
-_CITATION = re.compile(r"\s*\[Source:\s*[^\]]+\]")
+_CITATION = re.compile(r"\s*\[(?:Source:\s*[^\]]+|#[0-9a-f]{6})\]")
 
 
 def _common(text: str) -> str:

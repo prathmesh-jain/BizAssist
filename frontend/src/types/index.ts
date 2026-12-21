@@ -84,6 +84,23 @@ export interface Interrupt {
     answer?: string;
 }
 
+/** A document passage an answer cites, as [#id] in its text. */
+export interface SourcePassage {
+    n: number;
+    id: string;
+    filename: string;
+    pages: string;
+    section: string;
+    text: string;
+}
+
+/** Cited passages and the check that the answer's citations and figures hold up. */
+export interface MessageSources {
+    status: 'verified' | 'unverified' | 'not_found';
+    problems: string[];
+    sources: SourcePassage[];
+}
+
 export interface Message {
     id: string;
     role: 'user' | 'assistant' | 'system';
@@ -91,6 +108,7 @@ export interface Message {
     tool_calls?: ToolCall[];
     attachments?: Attachment[];
     interrupt?: Interrupt;
+    sources?: MessageSources | null;
     created_at: string;
 }
 
